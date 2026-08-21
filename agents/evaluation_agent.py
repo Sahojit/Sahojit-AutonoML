@@ -48,6 +48,8 @@ Verdict = Literal["PASS", "FAIL"]
 _CODE_BLOCK_RE = re.compile(r"```python\n(.*?)```", re.DOTALL | re.IGNORECASE)
 # Regex to extract an accuracy float from text like "accuracy: 0.97" or "Accuracy = 1.0"
 _ACCURACY_RE   = re.compile(r"accuracy[:\s=]+([0-9]+\.?[0-9]*)", re.IGNORECASE)
+# Regex to extract an accuracy explicitly labeled as "test accuracy"
+_TEST_ACCURACY_RE = re.compile(r"test\s+accuracy[:\s=]+([0-9]+\.?[0-9]*)", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -158,8 +160,14 @@ JSON:""",
 # ---------------------------------------------------------------------------
 
 def _extract_accuracy(text: str) -> Optional[float]:
-    """Return the first accuracy float found in *text*, or None."""
-    match = _ACCURACY_RE.search(text)
+    """Return the accuracy float found in *text*.
+
+    Prefers a value explicitly labeled "test accuracy" (to avoid validating
+    against a reported train accuracy when both are present), falling back
+    to the first generic "accuracy" match otherwise. Returns None if no
+    accuracy value is found.
+    """
+    match = _TEST_ACCURACY_RE.search(text) or _ACCURACY_RE.search(text)
     if match:
         try:
             return float(match.group(1))
@@ -218,8 +226,8 @@ def run_programmatic_checks(
         if acc is not None:
             if acc == 1.0:
                 issues.append(
-                    f"Accuracy = 1.0 detected — likely data leakage or "
-                    f"model fitted on test set."
+                    "Accuracy = 1.0 detected — likely data leakage or "
+                    "model fitted on test set."
                 )
             elif acc < 0.6:
                 issues.append(
@@ -364,9 +372,15 @@ class EvaluationAgent(BaseAgent):
                 "Fix programmatic check failures before re-evaluating."
             )
 
+        # A non-empty set of programmatic issues means the output is at best
+        # suspect; never let the LLM's score alone claim a high score for it.
+        final_score = llm_result.score
+        if all_prog_issues:
+            final_score = min(final_score, 0.4)
+
         result = EvaluationResult(
             verdict=final_verdict,
-            score=llm_result.score,
+            score=final_score,
             issues=merged_issues,
             suggestions=merged_suggestions,
             llm_verdict=llm_result.verdict,
@@ -415,13 +429,13 @@ class EvaluationAgent(BaseAgent):
         start = clean.find("{")
         end = clean.rfind("}") + 1
         if start == -1 or end <= start:
-            self.logger.warning("No JSON object in evaluation response; defaulting to PASS.")
-            return self._default_pass()
+            self.logger.warning("No JSON object in evaluation response; defaulting to FAIL.")
+            return self._default_fail()
 
         try:
             data = json.loads(clean[start:end])
-            score = float(data.get("score", 0.8))
-            verdict_raw = str(data.get("verdict", "PASS")).upper().strip()
+            score = float(data.get("score", 0.0))
+            verdict_raw = str(data.get("verdict", "FAIL")).upper().strip()
             if verdict_raw not in ("PASS", "FAIL"):
                 verdict_raw = "PASS" if score >= self.PASS_THRESHOLD else "FAIL"
             return EvaluationResult(
@@ -432,13 +446,13 @@ class EvaluationAgent(BaseAgent):
             )
         except (json.JSONDecodeError, ValueError) as exc:
             self.logger.warning("Evaluation parse error: %s", exc)
-            return self._default_pass()
+            return self._default_fail()
 
     @staticmethod
-    def _default_pass() -> EvaluationResult:
+    def _default_fail() -> EvaluationResult:
         return EvaluationResult(
-            verdict="PASS",
-            score=0.75,
-            issues=[],
-            suggestions=["Evaluation response could not be parsed; defaulting to PASS."],
+            verdict="FAIL",
+            score=0.0,
+            issues=["evaluation response unparseable"],
+            suggestions=["Retry evaluation; the judge response could not be parsed as JSON."],
         )
