@@ -137,9 +137,21 @@ class SQLQueryTool:
     # ------------------------------------------------------------------
 
     def _guard(self, query: str) -> Optional[str]:
+        stripped = query.strip()
+
+        # Reject multi-statement queries (e.g. "SELECT ...; DROP TABLE ...").
+        # A single trailing semicolon is fine; anything else followed by more
+        # non-whitespace content is a stacked-query injection attempt.
+        body = stripped[:-1] if stripped.endswith(";") else stripped
+        if ";" in body:
+            return (
+                "Multiple SQL statements are not permitted in a single query "
+                "(stacked queries via ';' are blocked)."
+            )
+
         if not self.read_only:
             return None
-        normalized = query.strip().upper()
+        normalized = stripped.upper()
         for kw in self._WRITE_KEYWORDS:
             if normalized.startswith(kw):
                 return (
