@@ -45,13 +45,19 @@ class Settings(BaseSettings):
     # ─── Tools ────────────────────────────────────────────────────────────────
     SERPAPI_KEY: Optional[str] = None
     PYTHON_EXEC_TIMEOUT: int = 30
+    PYTHON_EXEC_MAX_MEMORY_MB: int = 2048     # RLIMIT_AS cap for executed snippets
+    PYTHON_EXEC_MAX_CPU_SECONDS: int = 60     # RLIMIT_CPU cap for executed snippets
     SQL_DATABASE_URL: str = "sqlite:///./data/agent_data.db"
 
     # ─── API ──────────────────────────────────────────────────────────────────
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
     API_WORKERS: int = 1
-    CORS_ORIGINS: List[str] = ["*"]
+    # Explicit origins by default — "*" combined with allow_credentials=True is an
+    # invalid combination that browsers reject outright. Override via env var
+    # (comma-separated) for other deployments; "*" is still accepted but disables
+    # credentialed requests (see backend/api.py CORS middleware setup).
+    CORS_ORIGINS: List[str] = ["http://localhost:8501", "http://localhost:3000"]
 
     # ─── Session Store ────────────────────────────────────────────────────────
     REDIS_URL: Optional[str] = None          # e.g. redis://localhost:6379/0

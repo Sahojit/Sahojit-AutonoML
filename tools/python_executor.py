@@ -2,12 +2,22 @@
 PythonExecutor tool.
 
 Runs arbitrary Python code in an isolated subprocess with a configurable
-timeout.  Returns stdout, stderr, exit code, duration, and warnings — all
-JSON-serialisable so the Execution Agent can reason about the result.
+timeout, a dedicated scratch working directory, and CPU/memory resource
+limits (POSIX only, via ``resource.setrlimit``).  Returns stdout, stderr,
+exit code, duration, and warnings — all JSON-serialisable so the Execution
+Agent can reason about the result.
+
+This is NOT a security sandbox: the resource limits bound runaway CPU/RAM
+usage and the working directory is disposable, but the process still has
+the same filesystem permissions and network access as the host process
+(sensitive calls are only flagged in ``warnings``, never blocked). Only
+run trusted or reviewed code through this tool. See README "Known
+Limitations" for details.
 """
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +25,11 @@ import textwrap
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+try:
+    import resource
+except ImportError:                            # pragma: no cover - Windows
+    resource = None
 
 from config.settings import settings
 
@@ -51,15 +66,26 @@ _SENSITIVE_PATTERNS: List[str] = [
 
 class PythonExecutor:
     """
-    Execute Python code snippets in a sandboxed subprocess.
+    Execute Python code snippets in an isolated subprocess.
 
     The code is written to a temp file (avoids shell-escape issues with -c),
-    then run with the host Python interpreter so all installed packages are
-    available.  A hard ``timeout`` is enforced.
+    then run with the host Python interpreter — in a disposable temp working
+    directory — so all installed packages are available. A hard ``timeout``
+    is enforced, plus (on POSIX) CPU-time and address-space ``resource``
+    limits to bound runaway snippets. This is isolation against accidents
+    and resource exhaustion, not a security sandbox — see the module
+    docstring and README "Known Limitations".
     """
 
-    def __init__(self, timeout: int | None = None) -> None:
+    def __init__(
+        self,
+        timeout: int | None = None,
+        max_memory_mb: int | None = None,
+        max_cpu_seconds: int | None = None,
+    ) -> None:
         self.timeout = timeout or settings.PYTHON_EXEC_TIMEOUT
+        self.max_memory_mb = max_memory_mb or settings.PYTHON_EXEC_MAX_MEMORY_MB
+        self.max_cpu_seconds = max_cpu_seconds or settings.PYTHON_EXEC_MAX_CPU_SECONDS
 
     # ------------------------------------------------------------------
     # Public
@@ -83,11 +109,9 @@ class PythonExecutor:
 
         logger.info("PythonExecutor: executing snippet (%d chars)", len(full_code))
 
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".py", delete=False, encoding="utf-8"
-        ) as fh:
-            fh.write(full_code)
-            tmp_path = Path(fh.name)
+        work_dir = Path(tempfile.mkdtemp(prefix="pyexec_"))
+        tmp_path = work_dir / "snippet.py"
+        tmp_path.write_text(full_code, encoding="utf-8")
 
         t0 = time.perf_counter()
         try:
@@ -96,6 +120,8 @@ class PythonExecutor:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
+                cwd=str(work_dir),
+                preexec_fn=self._apply_resource_limits if resource else None,
             )
             elapsed = round(time.perf_counter() - t0, 3)
             success = proc.returncode == 0
@@ -134,7 +160,7 @@ class PythonExecutor:
                 "warnings": warnings,
             }
         finally:
-            tmp_path.unlink(missing_ok=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
     # Formatting
@@ -162,6 +188,29 @@ class PythonExecutor:
         if found:
             logger.warning("PythonExecutor: sensitive patterns detected: %s", found)
         return found
+
+    def _apply_resource_limits(self) -> None:
+        """Run in the child process (via ``preexec_fn``) right before exec.
+
+        Caps address-space and CPU time so a runaway or malicious snippet
+        cannot exhaust host memory or spin the CPU forever. Best-effort and
+        silent on failure: some platforms (notably macOS/Darwin) do not
+        reliably support lowering RLIMIT_AS, and this runs in a freshly
+        forked child right before exec — logging here would write into the
+        child's own captured stdout/stderr, so failures are swallowed
+        instead. The ``timeout`` remains the hard backstop everywhere.
+        """
+        try:
+            mem_bytes = self.max_memory_mb * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+        except (ValueError, OSError):
+            pass
+        try:
+            resource.setrlimit(
+                resource.RLIMIT_CPU, (self.max_cpu_seconds, self.max_cpu_seconds)
+            )
+        except (ValueError, OSError):
+            pass
 
 
 # ---------------------------------------------------------------------------
