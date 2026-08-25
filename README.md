@@ -1,11 +1,11 @@
-# Multi-Agent AI System v2.3.0
+# AutonoML v2.3.0
 
 ![CI](https://github.com/Sahojit/AutonoML/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11-blue)
-![Tests](https://img.shields.io/badge/tests-386%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-423%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-A production-grade autonomous multi-agent AI platform built with Python, Ollama (Llama 3), ChromaDB, FastAPI, and Streamlit.
+AutonoML is a production-grade autonomous multi-agent AI platform built with Python, Ollama (Llama 3), ChromaDB, FastAPI, and Streamlit.
 
 ---
 
@@ -82,7 +82,7 @@ Task 4 waits for task 3 — sequential.
 
 | Tool | Name | Description |
 |------|------|-------------|
-| `PythonExecutor` | `python_exec` | Sandboxed subprocess execution, captures stdout/stderr |
+| `PythonExecutor` | `python_exec` | Isolated subprocess execution (timeout + CPU/memory limits, disposable cwd), captures stdout/stderr |
 | `WebSearchTool` | `web_search` | SerpAPI with DuckDuckGo fallback |
 | `DatasetAnalyzer` | `dataset_analyze` | Loads sklearn/CSV datasets, returns shape, dtypes, statistics |
 | `SQLQueryTool` | `sql_query` | Read-only SQLAlchemy queries |
@@ -142,7 +142,7 @@ for iteration in range(1, MAX_AGENT_ITERATIONS + 1):
 ## Project Structure
 
 ```
-multi_agent_ai/
+AutonoML/
 ├── agents/
 │   ├── base_agent.py          # AgentMessage + BaseAgent
 │   ├── planner_agent.py       # Hierarchical planner, DAG output
@@ -154,7 +154,7 @@ multi_agent_ai/
 │   └── task_manager.py        # Per-step lifecycle tracking
 ├── tools/
 │   ├── tool_registry.py       # ToolRegistry singleton
-│   ├── python_executor.py     # Sandboxed code runner
+│   ├── python_executor.py     # Isolated subprocess code runner (timeout + resource limits)
 │   ├── web_search.py          # SerpAPI / DuckDuckGo
 │   ├── dataset_analyzer.py    # sklearn + CSV analysis
 │   └── sql_tool.py            # Read-only SQL queries
@@ -194,7 +194,7 @@ ollama pull llama3.2:3b
 ### Install
 
 ```bash
-cd multi_agent_ai
+cd AutonoML
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
@@ -282,6 +282,46 @@ Create a SQLite table of employees and query the top 5 salaries by department
 
 ---
 
+## Known Limitations
+
+- **`PythonExecutor` is isolated, not sandboxed.** LLM-generated code runs in a
+  subprocess with a timeout, CPU/memory `resource` limits (POSIX only — best
+  effort, unreliable on macOS/Darwin for the memory cap), and a disposable
+  working directory. It still has the same filesystem and network access as
+  the host process; `_SENSITIVE_PATTERNS` only warns on risky calls
+  (`os.system`, `subprocess.Popen`, etc.), it does not block them. Only run
+  trusted or reviewed code through this tool — do not expose it to untrusted
+  users without an additional containment layer (e.g. gVisor, Docker with
+  dropped capabilities, or a real seccomp sandbox).
+- **ChromaDB is single-node.** `memory/vector_store.py` runs an embedded/local
+  Chroma instance persisted to `data/chroma_db/` — there is no clustering,
+  replication, or horizontal scaling story. It's fine for one process or a
+  handful of workers sharing a disk; it is not a distributed vector store.
+- **Tool-call dispatch is regex-based, not structured.** `ExecutionAgent._dispatch()`
+  matches patterns (```` ```python ````, `WEB_SEARCH:`, `SQL_QUERY:`, etc.) anchored
+  to the start of the LLM's response rather than using a model's native
+  structured tool-calling API. This is simpler and model-agnostic but brittle
+  to prompt drift, and only dispatches the first recognised call per round —
+  it cannot express "call two tools in this turn."
+- **Small local models trade accuracy for speed/cost.** The default model
+  (`llama3.2:3b` via Ollama, CPU inference) is fast and free to run locally
+  but noticeably weaker than frontier hosted models at multi-step reasoning,
+  reliably emitting the tool-call syntax, and self-correcting during the
+  evaluation retry loop. Expect more evaluation FAILs and retries than with a
+  larger model; `LLM_MODEL` is configurable if you have the hardware for a
+  bigger one.
+- **Measured pipeline latency is highly variable.** From local logs
+  (`logs/agent_system.log`, CPU-only Ollama inference with `llama3.2:3b`),
+  full pipeline runs (`/chat`, planner → research → execution → evaluation)
+  ranged from **~46s to ~557s** end-to-end across 18 sampled runs, with a
+  median around 145s — driven mostly by plan complexity and how many
+  execution/evaluation retries a step needs. The smart-router's direct/RAG/tool
+  paths (`/chat/smart`) are not currently duration-logged; expect them to be
+  substantially faster (single LLM call vs. a multi-agent loop) but treat any
+  specific number as an estimate until measured the same way.
+
+---
+
 ## Stack
 
 | Component | Technology |
@@ -294,4 +334,3 @@ Create a SQLite table of employees and query the top 5 salaries by department
 | UI | Streamlit |
 | Data | SQLAlchemy, pandas, scikit-learn |
 | Python | 3.9+ |
-# Multi-Agent AI System
