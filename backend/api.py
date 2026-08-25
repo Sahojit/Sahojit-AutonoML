@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
@@ -29,12 +27,10 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-sys.path.insert(0, ".")
-
 from agents.base_agent import configure_logging
 from backend.session_store import get_session_store
 from config.settings import settings
-from core.query_router import RouteType, classify_route, get_router
+from core.query_router import get_router
 from core.tracing import get_tracing_status, setup_tracing
 from memory.memory_manager import MemoryManager
 from memory.vector_store import get_vector_store
@@ -52,7 +48,6 @@ logger = logging.getLogger("multiagent.api")
 # ---------------------------------------------------------------------------
 
 _orchestrator: Optional[AgentOrchestrator] = None
-_thread_pool = ThreadPoolExecutor(max_workers=4)
 
 limiter = Limiter(key_func=get_remote_address)
 
@@ -82,7 +77,6 @@ async def lifespan(app: FastAPI):
         logger.warning("Orchestrator warm-up skipped: %s — will init on first request", exc)
     yield
     logger.info("API shutting down — flushing sessions…")
-    _thread_pool.shutdown(wait=False)
     store = get_session_store()
     for sid in store.all_ids():
         try:
@@ -110,7 +104,9 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
+    # "*" + allow_credentials=True is an invalid combination browsers reject.
+    # Credentials are only allowed once explicit origins are configured.
+    allow_credentials="*" not in settings.CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -204,14 +200,11 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
     session_id = body.session_id or str(uuid.uuid4())
     logger.info("POST /chat | session=%s | query='%s'", session_id, body.query[:80])
 
-    _get_or_create_memory(session_id)
+    memory = _get_or_create_memory(session_id)
 
     try:
         orch = _get_orchestrator()
-        loop = asyncio.get_event_loop()
-        result: Dict[str, Any] = await loop.run_in_executor(
-            _thread_pool, orch.run, body.query, session_id
-        )
+        result: Dict[str, Any] = await orch.run(body.query, session_id, memory)
         return ChatResponse(**result)
     except Exception as exc:               # noqa: BLE001
         logger.exception("Error in /chat: %s", exc)
@@ -239,11 +232,7 @@ async def chat_smart(request: Request, body: ChatRequest) -> ChatResponse:
     router = get_router()
 
     try:
-        loop   = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            _thread_pool,
-            lambda: router.route(body.query, memory, session_id),
-        )
+        result = await router.route(body.query, memory, session_id)
         # Fill missing ChatResponse fields with defaults
         result.setdefault("goal",         body.query)
         result.setdefault("plan",         {})
