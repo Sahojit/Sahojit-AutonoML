@@ -41,19 +41,20 @@ from orchestrator.task_manager import TaskManager
 
 logger = logging.getLogger("multiagent.orchestrator")
 
-# Alias for legacy import compatibility
-AgentController = None   # set at bottom of file
-
 
 class AgentOrchestrator:
     """
     Central controller that executes a full multi-agent pipeline for a
     single user query.
 
-    Thread-safety
-    ─────────────
-    Each ``run()`` call creates its own ``MemoryManager`` and ``TaskManager``
-    instance, so multiple requests can run concurrently in a thread pool.
+    Concurrency
+    ───────────
+    ``run()`` is a coroutine, awaited directly from the FastAPI request
+    handler — no thread pool needed to keep it off the event loop. Each
+    call gets its own ``TaskManager`` (and a fresh ``MemoryManager`` if
+    none is injected), so multiple requests can run concurrently. Every
+    blocking agent/LLM call inside the pipeline is offloaded via
+    ``asyncio.to_thread`` so it never blocks the event loop.
     """
 
     def __init__(self) -> None:
@@ -67,14 +68,25 @@ class AgentOrchestrator:
     # Public entry point
     # ------------------------------------------------------------------
 
-    def run(self, query: str, session_id: str | None = None) -> Dict[str, Any]:
+    async def run(
+        self,
+        query: str,
+        session_id: str | None = None,
+        memory: MemoryManager | None = None,
+    ) -> Dict[str, Any]:
         """
         Execute the full pipeline for *query* and return a result dict.
 
         Parameters
         ----------
-        query      : str   User query.
-        session_id : str   Reuse an existing session (for conversation continuity).
+        query      : str            User query.
+        session_id : str            Reuse an existing session (for conversation continuity).
+        memory     : MemoryManager  The session's MemoryManager instance (e.g. from the
+                                     API layer's session store). When omitted, a fresh
+                                     one is created — but note that conversation history
+                                     added during this call will then be invisible to any
+                                     other holder of the session's real MemoryManager, since
+                                     short-term memory lives only in the object instance.
 
         Returns
         -------
@@ -87,8 +99,8 @@ class AgentOrchestrator:
             "duration_s":   float,
         }
         """
-        sid = session_id or str(uuid.uuid4())
-        memory = MemoryManager(session_id=sid)
+        sid = session_id or (memory.session_id if memory else str(uuid.uuid4()))
+        memory = memory or MemoryManager(session_id=sid)
         task_mgr = TaskManager(query=query, session_id=sid)
 
         t0 = time.perf_counter()
@@ -97,7 +109,7 @@ class AgentOrchestrator:
         memory.add_message("user", query)
 
         # ── 1. Planning ────────────────────────────────────────────────
-        plan_msg = self._planner.run(query, memory)
+        plan_msg = await asyncio.to_thread(self._planner.run, query, memory)
         plan: PlannerOutput = plan_msg.metadata["plan"]
         task_mgr.set_plan(plan)
 
@@ -120,25 +132,25 @@ class AgentOrchestrator:
                 other_steps    = [s for s in group if s.type != "research"]
 
                 if research_steps:
-                    parallel_results = asyncio.run(
-                        self._run_research_parallel(
-                            research_steps, memory, task_mgr
-                        )
+                    parallel_results = await self._run_research_parallel(
+                        research_steps, memory, task_mgr
                     )
                     research_contexts.update(parallel_results)
 
                 # Run non-research steps sequentially (they depend on context)
                 for step in other_steps:
                     ctx = self._collect_context(step, research_contexts, task_mgr)
-                    self._execute_step(step, memory, task_mgr, ctx)
+                    await self._execute_step(step, memory, task_mgr, ctx)
             else:
                 for step in group:
                     ctx = self._collect_context(step, research_contexts, task_mgr)
                     if step.type == "research":
-                        result = self._run_research_step(step, memory, task_mgr, use_web=False)
+                        result = await asyncio.to_thread(
+                            self._run_research_step, step, memory, task_mgr, use_web=False
+                        )
                         research_contexts[step.id] = result
                     else:
-                        self._execute_step(step, memory, task_mgr, ctx)
+                        await self._execute_step(step, memory, task_mgr, ctx)
 
         # ── 3. Synthesise final answer ─────────────────────────────────
         final_answer = self._synthesise(plan, task_mgr)
@@ -150,7 +162,7 @@ class AgentOrchestrator:
 
         # Persist session
         memory.add_message("assistant", final_answer)
-        memory.save_session_to_long_term()
+        await asyncio.to_thread(memory.save_session_to_long_term)
 
         return {
             "final_answer": final_answer,
@@ -165,7 +177,7 @@ class AgentOrchestrator:
     # Step routing
     # ------------------------------------------------------------------
 
-    def _execute_step(
+    async def _execute_step(
         self,
         step: PlanStep,
         memory: MemoryManager,
@@ -174,13 +186,13 @@ class AgentOrchestrator:
     ) -> None:
         """Route a single non-research step to the correct agent."""
         if step.type == "execution":
-            self._run_execution_with_loop(step, memory, task_mgr, research_context)
+            await self._run_execution_with_loop(step, memory, task_mgr, research_context)
         elif step.type == "evaluation":
-            self._run_evaluation_step(step, memory, task_mgr, research_context)
+            await self._run_evaluation_step(step, memory, task_mgr, research_context)
         else:
             # Unknown type — fall back to execution
             logger.warning("Unknown step type '%s'; treating as execution.", step.type)
-            self._run_execution_with_loop(step, memory, task_mgr, research_context)
+            await self._run_execution_with_loop(step, memory, task_mgr, research_context)
 
     # ------------------------------------------------------------------
     # Research
@@ -232,7 +244,7 @@ class AgentOrchestrator:
     # Execution + self-correction loop
     # ------------------------------------------------------------------
 
-    def _run_execution_with_loop(
+    async def _run_execution_with_loop(
         self,
         step: PlanStep,
         memory: MemoryManager,
@@ -263,7 +275,8 @@ class AgentOrchestrator:
             task_mgr.record_iteration(step.id, iteration)
 
             # ── Execute ────────────────────────────────────────────────
-            exec_msg = self._executor.run(
+            exec_msg = await asyncio.to_thread(
+                self._executor.run,
                 instruction=step.task,
                 memory=memory,
                 research_context=research_context,
@@ -273,7 +286,8 @@ class AgentOrchestrator:
 
             # ── Evaluate ───────────────────────────────────────────────
             tool_trace = exec_msg.metadata.get("tool_trace", [])
-            eval_msg = self._evaluator.run(
+            eval_msg = await asyncio.to_thread(
+                self._evaluator.run,
                 instruction=step.task,
                 execution_output=exec_msg.output,
                 memory=memory,
@@ -327,7 +341,7 @@ class AgentOrchestrator:
     # Standalone evaluation step
     # ------------------------------------------------------------------
 
-    def _run_evaluation_step(
+    async def _run_evaluation_step(
         self,
         step: PlanStep,
         memory: MemoryManager,
@@ -342,7 +356,8 @@ class AgentOrchestrator:
         last_exec_output = task_mgr.last_execution_output() or "No execution output available."
 
         try:
-            eval_msg = self._evaluator.run(
+            eval_msg = await asyncio.to_thread(
+                self._evaluator.run,
                 instruction=step.task,
                 execution_output=last_exec_output,
                 memory=memory,
