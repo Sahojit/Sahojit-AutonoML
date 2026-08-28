@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import queue as _queue_module
@@ -210,7 +211,7 @@ class QueryRouter:
             self._orchestrator = AgentOrchestrator()
         return self._orchestrator
 
-    def route(
+    async def route(
         self,
         query: str,
         memory: MemoryManager,
@@ -235,7 +236,7 @@ class QueryRouter:
         )
 
         t0     = time.perf_counter()
-        result = self._dispatch(route, query, memory, session_id)
+        result = await self._dispatch(route, query, memory, session_id)
         result["route"]      = route.value
         result["duration_s"] = round(time.perf_counter() - t0, 3)
         result["session_id"] = session_id
@@ -272,7 +273,10 @@ class QueryRouter:
 
         if route == RouteType.PIPELINE:
             yield "__STATUS__:Running agent pipeline (this may take 15–60 s)...\n"
-            result = self._run_pipeline(query, session_id)
+            # route_stream() is a plain sync generator invoked from a dedicated
+            # background thread (see backend/api.py _sse_generator), not the
+            # FastAPI event loop, so a fresh event loop here is safe.
+            result = asyncio.run(self._run_pipeline(query, session_id, memory))
             answer = result.get("final_answer", "No result returned.")
             for i in range(0, len(answer), 80):
                 yield answer[i:i + 80]
@@ -280,7 +284,7 @@ class QueryRouter:
         else:
             yield from self._stream_llm_chunks(route, query, memory)
 
-    def _dispatch(
+    async def _dispatch(
         self,
         route: RouteType,
         query: str,
@@ -288,12 +292,12 @@ class QueryRouter:
         session_id: str,
     ) -> Dict[str, Any]:
         if route == RouteType.DIRECT:
-            return self._run_direct(query, memory)
+            return await asyncio.to_thread(self._run_direct, query, memory)
         if route == RouteType.RAG:
-            return self._run_rag(query, memory)
+            return await asyncio.to_thread(self._run_rag, query, memory)
         if route == RouteType.TOOL:
-            return self._run_tool(query, memory)
-        return self._run_pipeline(query, session_id)
+            return await asyncio.to_thread(self._run_tool, query, memory)
+        return await self._run_pipeline(query, session_id, memory)
 
     def _run_direct(self, query: str, memory: MemoryManager) -> Dict[str, Any]:
         history = memory.get_formatted_history(last_n=8)
@@ -375,8 +379,10 @@ class QueryRouter:
             }],
         }
 
-    def _run_pipeline(self, query: str, session_id: str) -> Dict[str, Any]:
-        return self._get_orchestrator().run(query, session_id)
+    async def _run_pipeline(
+        self, query: str, session_id: str, memory: Optional[MemoryManager] = None
+    ) -> Dict[str, Any]:
+        return await self._get_orchestrator().run(query, session_id, memory)
 
     def _stream_llm_chunks(
         self, route: RouteType, query: str, memory: MemoryManager
