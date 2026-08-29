@@ -252,45 +252,52 @@ class ExecutionAgent(BaseAgent):
         """
         Detect a tool call in *text* and execute it via the ToolRegistry.
 
+        Patterns are anchored to the start of the (stripped) response —
+        the prompt instructs the LLM to "emit the call and NOTHING else" —
+        so prose that merely mentions e.g. "WEB_SEARCH:" mid-paragraph is
+        never mistaken for an actual tool call.
+
         Returns (ToolResult, was_called).
         """
+        stripped = text.strip()
+
         # 1. Python code block
-        py_match = _CODE_BLOCK_RE.search(text)
+        py_match = _CODE_BLOCK_RE.match(stripped)
         if py_match:
             code = py_match.group(1).strip()
             self.logger.info("[ExecutionAgent] dispatch → python_exec (%d chars)", len(code))
             return tool_registry.execute("python_exec", code=code), True
 
         # 2. Web search
-        web_match = _WEB_SEARCH_RE.search(text)
+        web_match = _WEB_SEARCH_RE.match(stripped)
         if web_match:
             query = web_match.group(1).strip()
             self.logger.info("[ExecutionAgent] dispatch → web_search: %s", query)
             return tool_registry.execute("web_search", query=query), True
 
         # 3. SQL query
-        sql_match = _SQL_QUERY_RE.search(text)
+        sql_match = _SQL_QUERY_RE.match(stripped)
         if sql_match:
             query = sql_match.group(1).strip()
             self.logger.info("[ExecutionAgent] dispatch → sql_query: %s", query[:80])
             return tool_registry.execute("sql_query", query=query), True
 
         # 4. Dataset analysis
-        ds_match = _DATASET_RE.search(text)
+        ds_match = _DATASET_RE.match(stripped)
         if ds_match:
             source = ds_match.group(1).strip()
             self.logger.info("[ExecutionAgent] dispatch → dataset_analyze: %s", source)
             return tool_registry.execute("dataset_analyze", source=source), True
 
         # 5. Auto-experimentation (multi-model comparison)
-        ae_match = _AUTO_EXPERIMENT_RE.search(text)
+        ae_match = _AUTO_EXPERIMENT_RE.match(stripped)
         if ae_match:
             source = ae_match.group(1).strip()
             self.logger.info("[ExecutionAgent] dispatch → auto_experiment: %s", source)
             return tool_registry.execute("auto_experiment", source=source), True
 
         # 6. Generic TOOL_CALL: <name> {json_args}
-        tc_match = _TOOL_CALL_RE.search(text)
+        tc_match = _TOOL_CALL_RE.match(stripped)
         if tc_match:
             name = tc_match.group(1).strip()
             raw_args = "{" + tc_match.group(2).strip() + "}"
