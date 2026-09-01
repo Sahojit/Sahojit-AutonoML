@@ -1,3 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonoml"
+version = "2.3.0"
+description = "AutonoML — a multi-agent RAG/AutoML pipeline"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+# The project's packages (agents/, backend/, config/, ...) live directly at
+# the repo root rather than under a src/ or namespace package, matching the
+# existing `from agents.x import y` style absolute imports used throughout.
+[tool.setuptools]
+packages = [
+    "agents", "backend", "config", "core",
+    "memory", "models", "orchestrator", "tools", "frontend",
+]
+
 [tool.ruff]
 line-length = 100
 exclude = [".venv", "__pycache__", "data", "logs"]
