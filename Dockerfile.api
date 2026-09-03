@@ -13,6 +13,7 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 curl \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
+RUN pip install --no-cache-dir --no-deps -e .
 RUN mkdir -p data/chroma_db logs
 ENV LLM_PROVIDER=ollama \
     LLM_MODEL=llama3.2:3b \

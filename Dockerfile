@@ -38,6 +38,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy application source
 COPY . .
 
+# Install the project itself so `agents`, `backend`, etc. import as
+# normal top-level packages regardless of how the entry point is invoked
+RUN pip install --no-cache-dir --no-deps -e .
+
 # Directories required at runtime
 RUN mkdir -p data/chroma_db logs
 
