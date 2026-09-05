@@ -13,6 +13,7 @@ from agents.evaluation_agent import (
     EvaluationAgent,
     run_programmatic_checks,
     ml_sanity_checks,
+    _extract_accuracy,
 )
 
 
@@ -325,17 +326,57 @@ class TestEvaluationAgentHybridVerdict:
                         code_in_output="model.fit(X, y)")
         assert len(msg.metadata["programmatic_issues"]) > 0
 
-    def test_empty_llm_response_defaults_to_pass_if_prog_passes(self, evaluator, mock_memory):
+    def test_empty_llm_response_defaults_to_fail(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, "",
                         "explain recursion", "Recursion is when a function calls itself.")
-        assert msg.metadata["verdict"] == "PASS"
+        assert msg.metadata["verdict"] == "FAIL"
+        assert any("unparseable" in issue for issue in msg.metadata["issues"])
 
-    def test_malformed_llm_json_defaults_to_pass_if_prog_passes(self, evaluator, mock_memory):
+    def test_malformed_llm_json_defaults_to_fail(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, "not json at all",
                         "explain recursion", "Recursion is when a function calls itself.")
-        assert msg.metadata["verdict"] == "PASS"
+        assert msg.metadata["verdict"] == "FAIL"
+        assert any("unparseable" in issue for issue in msg.metadata["issues"])
+
+    def test_unparseable_response_never_high_score(self, evaluator, mock_memory):
+        msg = self._run(evaluator, mock_memory, "garbage, not json",
+                        "explain recursion", "Recursion is when a function calls itself.")
+        assert msg.metadata["score"] < 0.5
 
     def test_issues_merged_from_both_layers(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, self.FAIL_JSON,
                         "train a classifier", "nan")
         assert len(msg.metadata["issues"]) >= 1
+
+    def test_score_capped_when_programmatic_issues_present(self, evaluator, mock_memory):
+        high_score_json = json.dumps({
+            "verdict": "PASS", "score": 0.95, "issues": [], "suggestions": [],
+        })
+        msg = self._run(evaluator, mock_memory, high_score_json,
+                        "train a classifier", "accuracy: 1.0",
+                        code_in_output="model.fit(X, y)")
+        assert msg.metadata["verdict"] == "FAIL"
+        assert msg.metadata["score"] <= 0.4
+
+    def test_score_untouched_when_no_programmatic_issues(self, evaluator, mock_memory):
+        msg = self._run(evaluator, mock_memory, self.PASS_JSON,
+                        "explain recursion", "Recursion is when a function calls itself.")
+        assert msg.metadata["score"] == 0.90
+
+
+class TestExtractAccuracy:
+
+    def test_prefers_test_accuracy_over_train_accuracy(self):
+        text = "train accuracy: 0.99\ntest accuracy: 0.72"
+        assert _extract_accuracy(text) == 0.72
+
+    def test_prefers_test_accuracy_when_generic_accuracy_present(self):
+        text = "accuracy: 0.99\ntest accuracy: 0.65"
+        assert _extract_accuracy(text) == 0.65
+
+    def test_falls_back_to_first_match_without_test_label(self):
+        text = "accuracy: 0.88"
+        assert _extract_accuracy(text) == 0.88
+
+    def test_returns_none_when_no_accuracy_present(self):
+        assert _extract_accuracy("no metrics here") is None

@@ -5,7 +5,6 @@ Redis backend is tested with a mock; no live Redis required.
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from backend.session_store import (
     InMemorySessionStore,

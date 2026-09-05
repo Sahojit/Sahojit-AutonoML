@@ -147,15 +147,15 @@ class TestEvaluationAgent:
                         "explain recursion", "Recursion calls itself.")
         assert "Missing metric" in msg.metadata["issues"]
 
-    def test_empty_llm_response_defaults_pass(self, evaluator, mock_memory):
+    def test_empty_llm_response_defaults_fail(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, "",
                         "explain recursion", "Recursion calls itself.")
-        assert msg.metadata["verdict"] == "PASS"
+        assert msg.metadata["verdict"] == "FAIL"
 
-    def test_malformed_json_defaults_pass(self, evaluator, mock_memory):
+    def test_malformed_json_defaults_fail(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, "not json",
                         "explain recursion", "Recursion calls itself.")
-        assert msg.metadata["verdict"] == "PASS"
+        assert msg.metadata["verdict"] == "FAIL"
 
     def test_programmatic_fail_overrides_llm_pass(self, evaluator, mock_memory):
         msg = self._run(evaluator, mock_memory, self.PASS_JSON,

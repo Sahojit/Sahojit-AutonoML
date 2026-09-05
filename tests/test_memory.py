@@ -2,7 +2,8 @@
 Memory system tests — fully mocked vector store.
 """
 
-import sys, os
+import sys
+import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from langchain_core.documents import Document
 
-from memory.memory_manager import MemoryManager, AgentContext, Message
+from memory.memory_manager import MemoryManager, AgentContext
 
 
 # ──────────────────────────────────────────────────────────────────────────────

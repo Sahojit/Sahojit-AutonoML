@@ -5,7 +5,6 @@ No real LangSmith calls — env vars and settings are mocked.
 import os
 from unittest.mock import patch
 
-import pytest
 
 from core.tracing import get_tracing_status, is_tracing_enabled, setup_tracing
 

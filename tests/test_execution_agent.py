@@ -39,7 +39,7 @@ class TestExecutionAgentDispatch:
 
     def test_python_code_block_dispatches_python_exec(self, agent):
         text = "```python\nprint(42)\n```"
-        with patch.object(agent, "_dispatch", wraps=agent._dispatch) as spy, \
+        with patch.object(agent, "_dispatch", wraps=agent._dispatch), \
              patch("agents.execution_agent.tool_registry") as mock_reg:
             mock_reg.execute.return_value = _make_tool_result()
             mock_reg.__contains__ = MagicMock(return_value=True)
@@ -102,6 +102,43 @@ class TestExecutionAgentDispatch:
             mock_reg.__contains__ = MagicMock(return_value=True)
             result, called = agent._dispatch(text)
             assert called is True
+
+    def test_leading_whitespace_before_pattern_still_dispatches(self, agent):
+        text = "\n\n   WEB_SEARCH: latest ML papers 2024"
+        with patch("agents.execution_agent.tool_registry") as mock_reg:
+            mock_reg.execute.return_value = _make_tool_result("web_search", output="results")
+            result, called = agent._dispatch(text)
+            assert called is True
+
+    def test_prose_mentioning_web_search_midtext_does_not_dispatch(self, agent):
+        text = (
+            "I considered using WEB_SEARCH: to look this up, but I already "
+            "know the answer, so here it is: 42."
+        )
+        result, called = agent._dispatch(text)
+        assert called is False
+        assert result.tool_name == "none"
+
+    def test_prose_mentioning_sql_query_midtext_does_not_dispatch(self, agent):
+        text = (
+            "You could run something like SQL_QUERY: SELECT * FROM t here, "
+            "but that's not what I'm doing in this response."
+        )
+        result, called = agent._dispatch(text)
+        assert called is False
+
+    def test_prose_with_python_fence_not_at_start_does_not_dispatch(self, agent):
+        text = (
+            "Here's an example of what NOT to do:\n"
+            "```python\nprint('unrelated')\n```"
+        )
+        result, called = agent._dispatch(text)
+        assert called is False
+
+    def test_prose_mentioning_tool_call_midtext_does_not_dispatch(self, agent):
+        text = 'For reference, TOOL_CALL: python_exec {"code": "1"} is the syntax.'
+        result, called = agent._dispatch(text)
+        assert called is False
 
 
 class TestExecutionAgentRun:

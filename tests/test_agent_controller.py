@@ -8,7 +8,6 @@ import pytest
 from agents.base_agent import AgentMessage
 from agents.planner_agent import PlanStep, PlannerOutput
 from orchestrator.agent_controller import AgentController
-from orchestrator.task_manager import StepStatus
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +200,7 @@ class TestRetryLoop:
         mock_agents["executor"].run.return_value = exec_msg
 
         ctrl = AgentController()
-        result = ctrl.run("test")
+        ctrl.run("test")
         assert mock_agents["executor"].run.call_count == 2
 
     def test_accepts_last_output_after_max_iterations(self, mock_agents):

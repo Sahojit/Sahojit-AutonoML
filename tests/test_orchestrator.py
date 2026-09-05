@@ -9,6 +9,7 @@ import pytest
 
 from agents.base_agent import AgentMessage
 from agents.planner_agent import PlanStep, PlannerOutput
+from memory.memory_manager import MemoryManager
 from orchestrator.agent_orchestrator import AgentOrchestrator, AgentController
 from orchestrator.task_manager import StepRecord, StepStatus, TaskManager
 
@@ -304,3 +305,76 @@ class TestSynthesise:
 
 def test_agent_controller_is_subclass_of_orchestrator():
     assert issubclass(AgentController, AgentOrchestrator)
+
+
+# ---------------------------------------------------------------------------
+# AgentOrchestrator.run() — injected memory persists across requests
+# ---------------------------------------------------------------------------
+
+class TestRunSharedMemory:
+    """
+    Regression test: run() must use the MemoryManager passed in by the
+    caller (e.g. the API layer's session store) rather than constructing
+    its own. Otherwise conversation history added during one request is
+    invisible to a second request with the same session_id.
+    """
+
+    def _make_orchestrator(self, answer: str) -> AgentOrchestrator:
+        orch = AgentOrchestrator.__new__(AgentOrchestrator)
+
+        plan = _plan(_step(1, "execution", task="do something"))
+        planner_msg = MagicMock()
+        planner_msg.metadata = {"plan": plan}
+        orch._planner = MagicMock()
+        orch._planner.run.return_value = planner_msg
+
+        orch._researcher = MagicMock()
+
+        exec_msg = _agent_msg(output=answer)
+        exec_msg.metadata = {"tool_trace": []}
+        orch._executor = MagicMock()
+        orch._executor.run.return_value = exec_msg
+
+        eval_msg = MagicMock()
+        eval_msg.metadata = {"evaluation": _eval_result("PASS", 0.9)}
+        orch._evaluator = MagicMock()
+        orch._evaluator.run.return_value = eval_msg
+
+        return orch
+
+    @pytest.fixture
+    def memory(self):
+        with patch("memory.memory_manager.get_vector_store") as mock_vs_factory:
+            mock_vs = MagicMock()
+            mock_vs.add_documents.return_value = ["id-1"]
+            mock_vs_factory.return_value = mock_vs
+            yield MemoryManager(session_id="shared-session")
+
+    async def test_second_call_sees_first_calls_messages(self, memory):
+        orch = self._make_orchestrator("first answer")
+        await orch.run("first query", session_id="shared-session", memory=memory)
+
+        orch2 = self._make_orchestrator("second answer")
+        await orch2.run("second query", session_id="shared-session", memory=memory)
+
+        history = memory.get_conversation_history()
+        contents = [m["content"] for m in history]
+        assert any("first query" in c for c in contents)
+        assert any("first answer" in c for c in contents)
+        assert any("second query" in c for c in contents)
+        assert any("second answer" in c for c in contents)
+
+    async def test_without_injected_memory_history_is_not_shared(self):
+        """Documents the failure mode: omitting memory creates an isolated
+        MemoryManager whose history a second call can never see."""
+        with patch("memory.memory_manager.get_vector_store") as mock_vs_factory:
+            mock_vs_factory.return_value = MagicMock()
+
+            orch = self._make_orchestrator("first answer")
+            result = await orch.run("first query", session_id="shared-session")
+
+            orch2 = self._make_orchestrator("second answer")
+            result2 = await orch2.run("second query", session_id="shared-session")
+
+        assert result["session_id"] == result2["session_id"] == "shared-session"
+        # Each call built its own throwaway MemoryManager, so nothing carries over.

@@ -3,7 +3,7 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -41,7 +41,7 @@ def client():
          patch("backend.api._get_orchestrator") as mock_get_orch:
 
         mock_orch = MagicMock()
-        mock_orch.run.return_value = MOCK_CHAT_RESULT
+        mock_orch.run = AsyncMock(return_value=MOCK_CHAT_RESULT)
         mock_get_orch.return_value = mock_orch
 
         from backend.api import app
@@ -171,3 +171,20 @@ class TestHistoryEndpoint:
         tc.post("/chat", json={"query": "Hello", "session_id": "hist-sess-3"})
         data = tc.get("/history?session_id=hist-sess-3").json()
         assert "messages" in data
+
+
+class TestCORSConfiguration:
+    """
+    allow_origins=['*'] combined with allow_credentials=True is an invalid
+    combination browsers reject outright. Guard against regressing back to it.
+    """
+
+    def test_default_cors_origins_are_not_wildcard(self):
+        from config.settings import settings
+        assert "*" not in settings.CORS_ORIGINS
+
+    def test_credentials_allowed_for_explicit_origins(self, client):
+        tc, _ = client
+        resp = tc.get("/health", headers={"Origin": "http://localhost:8501"})
+        assert resp.headers.get("access-control-allow-credentials") == "true"
+        assert resp.headers.get("access-control-allow-origin") == "http://localhost:8501"

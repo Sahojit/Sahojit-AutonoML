@@ -2,7 +2,6 @@
 Unit tests for FileReaderTool — text files, PDF fallback, chunking, errors.
 """
 import json
-import os
 
 import pytest
 

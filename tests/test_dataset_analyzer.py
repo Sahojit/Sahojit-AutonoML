@@ -2,8 +2,6 @@
 Unit tests for DatasetAnalyzer — sklearn source, CSV source, auto_experiment.
 No mocking of sklearn/pandas — uses real lightweight datasets.
 """
-import os
-import tempfile
 
 import pandas as pd
 import pytest
@@ -196,7 +194,6 @@ class TestAutoExperiment:
 
 class TestHelpers:
     def test_safe_scalar_nan_returns_none(self):
-        import math
         assert _safe_scalar(float("nan")) is None
 
     def test_safe_scalar_inf_returns_none(self):
