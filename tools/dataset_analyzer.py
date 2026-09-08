@@ -126,7 +126,6 @@ class DatasetAnalyzer:
     # ------------------------------------------------------------------
 
     def _summarize(self, df: Any, source: str, max_rows: int) -> Dict[str, Any]:
-        import pandas as pd
 
         # Descriptive statistics — convert to JSON-safe dict
         desc = df.describe(include="all")
